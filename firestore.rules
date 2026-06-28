@@ -1,0 +1,103 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Helpers ──────────────────────────────────────────────
+    function isAuth()  { return request.auth != null; }
+    function uid()     { return request.auth.uid; }
+    function userDoc() { return get(/databases/$(database)/documents/users/$(uid())).data; }
+    function role()    { return userDoc().role; }
+    function isAdmin()  { return isAuth() && role() == 'admin'; }
+    function isSeller() { return isAuth() && role() == 'seller'; }
+    function isMedia()  { return isAuth() && role() == 'media'; }
+
+    // ─── USERS ────────────────────────────────────────────────
+    match /users/{userId} {
+      allow read:   if isAuth();
+      allow create: if isAdmin();
+      allow update: if isAdmin()
+                    || (isAuth() && uid() == userId
+                        && !request.resource.data.diff(resource.data)
+                           .affectedKeys().hasAny(['role']));
+      allow delete: if isAdmin();
+    }
+
+    // ─── TASKS ────────────────────────────────────────────────
+    match /tasks/{taskId} {
+      allow read: if isAuth();
+
+      // Seller tạo task của chính mình
+      allow create: if isSeller()
+                    && request.resource.data.sellerId == uid()
+                    && request.resource.data.status == 'Waiting'
+                    && request.resource.data.done == false;
+
+      allow update: if isAdmin()
+                    // Seller chỉ edit field nội dung, không đổi status/assignedTo/done
+                    || (isSeller()
+                        && resource.data.sellerId == uid()
+                        && resource.data.status == 'Waiting'
+                        && !request.resource.data.diff(resource.data)
+                           .affectedKeys().hasAny(['status','assignedTo','assignedName','done','completedAt']))
+                    // Media nhận task: chỉ khi Waiting, set assignedTo = chính mình
+                    || (isMedia()
+                        && resource.data.status == 'Waiting'
+                        && request.resource.data.assignedTo == uid()
+                        && request.resource.data.status == 'Doing')
+                    // Media hoàn thành task: chỉ task của chính mình, Doing → Completed
+                    || (isMedia()
+                        && resource.data.assignedTo == uid()
+                        && resource.data.status == 'Doing'
+                        && request.resource.data.status == 'Completed'
+                        && request.resource.data.done == true);
+
+      allow delete: if isAdmin();
+    }
+
+    // ─── ARCHIVED TASKS ───────────────────────────────────────
+    match /archived_tasks/{taskId} {
+      allow read:  if isAuth();
+      allow write: if isAdmin();
+    }
+
+    // ─── KPI DAILY ────────────────────────────────────────────
+    // Media tự write vào doc có ID chứa uid của mình
+    match /kpi_daily/{docId} {
+      allow read: if isAuth();
+      // Admin full write
+      allow write: if isAdmin();
+      // Media chỉ write doc có id = date_uid (chứa uid của mình)
+      allow create: if isMedia()
+                    && request.resource.data.userId == uid();
+      allow update: if isMedia()
+                    && resource.data.userId == uid();
+    }
+
+    // ─── KPI MONTHLY ──────────────────────────────────────────
+    match /kpi_monthly/{docId} {
+      allow read: if isAuth();
+      allow write: if isAdmin();
+      allow create: if isMedia()
+                    && request.resource.data.userId == uid();
+      allow update: if isMedia()
+                    && resource.data.userId == uid();
+    }
+  }
+}
+    // ─── ORDER SCHEDULE CONFIG ────────────────────────────────
+    match /config/{docId} {
+      allow read: if isAuth();
+      allow write: if isAdmin();
+    }
+
+    // ─── URGENT REQUESTS ──────────────────────────────────────
+    match /urgent_requests/{reqId} {
+      allow read: if isAuth();
+      // Seller tạo request của chính mình
+      allow create: if isSeller()
+                    && request.resource.data.sellerId == uid()
+                    && request.resource.data.status == 'pending';
+      // Admin approve/reject
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
